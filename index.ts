@@ -6,6 +6,12 @@ import { setSmsGatewayRuntime, getRuntime, recordSmsActivity } from "./src/runti
 import { sendSms } from "./src/gateway-api.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { parseWebhookPayload } from "./src/webhook-payload.js";
+import {
+  WEBHOOK_PATHS,
+  extractWebhookSecret,
+  redactWebhookUrl,
+  webhookSecretMatches,
+} from "./src/webhook-auth.js";
 
 let pluginLogger: { info: Function; warn: Function; error: Function; debug: Function } | null = null;
 
@@ -36,6 +42,16 @@ function jsonResponse(
   res.end(JSON.stringify(body));
 }
 
+/**
+ * Current config snapshot. OpenClaw 2026.11 replaced `runtime.config.loadConfig()`
+ * with `runtime.config.current()`; keep the old call for older gateways.
+ */
+async function loadCurrentConfig(api: OpenClawPluginApi): Promise<any> {
+  const config = api.runtime.config as any;
+  if (typeof config.current === "function") return config.current();
+  return await config.loadConfig();
+}
+
 const plugin = {
   id: "sms-gateway",
   name: "SMS Gateway",
@@ -48,7 +64,7 @@ const plugin = {
     api.registerChannel({ plugin: smsGatewayPlugin });
 
     const webhookHandler = async (req: IncomingMessage, res: ServerResponse) => {
-        log("info", `webhook hit: ${req.method} ${req.url} from ${req.socket?.remoteAddress}`);
+        log("info", `webhook hit: ${req.method} ${redactWebhookUrl(req.url)} from ${req.socket?.remoteAddress}`);
 
         if (req.method !== "POST") {
           log("warn", `rejected non-POST: ${req.method}`);
@@ -56,19 +72,22 @@ const plugin = {
           return;
         }
 
-        const cfg = await api.runtime.config.loadConfig();
+        const cfg = await loadCurrentConfig(api);
         const gatewayCfg = resolveGatewayConfig(cfg);
         log("debug", `gateway mode: ${gatewayCfg.mode}`);
 
-        if (gatewayCfg.webhookSecret) {
-          const provided =
-            req.headers["x-webhook-secret"] ??
-            req.headers["authorization"]?.replace(/^Bearer\s+/i, "");
-          if (provided !== gatewayCfg.webhookSecret) {
-            log("warn", "webhook secret mismatch — rejecting");
-            jsonResponse(res, 401, { error: "unauthorized" });
-            return;
-          }
+        // The route uses plugin auth (no gateway token), and it is reachable from
+        // the internet through the tunnel, so the shared secret is the only gate.
+        // Without one configured, fail closed rather than accept anyone's SMS.
+        if (!gatewayCfg.webhookSecret) {
+          log("warn", "channels.sms-gateway.webhookSecret is not configured — rejecting webhook");
+          jsonResponse(res, 401, { error: "unauthorized" });
+          return;
+        }
+        if (!webhookSecretMatches(extractWebhookSecret(req), gatewayCfg.webhookSecret)) {
+          log("warn", "webhook secret mismatch — rejecting");
+          jsonResponse(res, 401, { error: "unauthorized" });
+          return;
         }
 
         let body: string;
@@ -111,16 +130,16 @@ const plugin = {
         });
     };
 
-    api.registerHttpRoute({
-      path: "/sms-gateway/webhook",
-      handler: webhookHandler,
-      auth: "gateway",
-    });
-    api.registerHttpRoute({
-      path: "/webhook/sms",
-      handler: webhookHandler,
-      auth: "gateway",
-    });
+    // auth "plugin": the Android SMS Gateway app cannot send the gateway token;
+    // the handler checks webhookSecret itself (and fails closed without one).
+    for (const path of WEBHOOK_PATHS) {
+      api.registerHttpRoute({
+        path,
+        handler: webhookHandler,
+        auth: "plugin",
+        match: "exact",
+      });
+    }
 
     log("info", "registered webhooks at /sms-gateway/webhook and /webhook/sms");
   },
@@ -158,7 +177,10 @@ async function dispatchSmsInbound(
   const envelopeOptions = rt.channel.reply.resolveEnvelopeFormatOptions(cfg);
   log("debug", `envelope options: ${JSON.stringify(envelopeOptions)}`);
 
-  const formattedBody = rt.channel.reply.formatInboundEnvelope({
+  // OpenClaw 2026.11 renamed formatInboundEnvelope to formatAgentEnvelope.
+  const reply = rt.channel.reply as any;
+  const formatEnvelope = reply.formatAgentEnvelope ?? reply.formatInboundEnvelope;
+  const formattedBody: string = formatEnvelope({
     channel: "SMS",
     from: fromLabel,
     timestamp: now,

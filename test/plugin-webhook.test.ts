@@ -27,12 +27,12 @@ function stubRuntimeChannel(options?: {
     },
     reply: {
       resolveEnvelopeFormatOptions: vi.fn().mockReturnValue({}),
-      formatInboundEnvelope: vi.fn().mockReturnValue("[envelope] body"),
+      formatAgentEnvelope: vi.fn().mockReturnValue("[envelope] body"),
       finalizeInboundContext: vi.fn((ctx: Record<string, unknown>) => ({
         ...ctx,
         SessionKey: "session-key",
       })),
-      createReplyDispatcherWithTyping: vi.fn(({ deliver, onError }) => ({
+      createReplyDispatcherWithTyping: vi.fn(({ deliver, onError }: any) => ({
         dispatcher: {
           async __exerciseDeliver() {
             await deliver("");
@@ -94,16 +94,19 @@ function createRes() {
   };
 }
 
+const SECRET = "s3cret";
+
 function createReq(params: {
   method: string;
+  url?: string;
   headers?: Record<string, string | string[] | undefined>;
   body?: string | null;
   failRead?: boolean;
 }): IncomingMessage {
   const req = new EventEmitter() as IncomingMessage;
   req.method = params.method;
-  req.url = "/sms-gateway/webhook";
-  req.headers = params.headers ?? {};
+  req.url = params.url ?? "/sms-gateway/webhook";
+  req.headers = params.headers ?? { "x-webhook-secret": SECRET };
   (req as any).socket = { remoteAddress: "127.0.0.1" };
 
   setImmediate(() => {
@@ -121,8 +124,8 @@ function createReq(params: {
 }
 
 describe("plugin HTTP webhook", () => {
-  const loadConfig = vi.fn();
-  let routes: Array<{ path: string; handler: Function }> = [];
+  const current = vi.fn();
+  let routes: Array<{ path: string; handler: Function; auth?: string; match?: string }> = [];
   let lastApi: {
     logger: { error: ReturnType<typeof vi.fn>; warn: ReturnType<typeof vi.fn> };
     runtime: { channel: ReturnType<typeof stubRuntimeChannel> };
@@ -136,17 +139,18 @@ describe("plugin HTTP webhook", () => {
 
   afterEach(() => {
     routes = [];
-    loadConfig.mockReset();
+    current.mockReset();
     vi.restoreAllMocks();
     sendSmsMock.mockReset();
     sendSmsMock.mockResolvedValue({ id: "mock", state: "sent" });
   });
 
   async function setupRegister(
-    webhookSecret?: string,
+    webhookSecret: string | null = SECRET,
     runtimeOpts?: { dispatchReject?: Error; sessionRecordError?: Error },
+    configApi?: Record<string, unknown>,
   ) {
-    loadConfig.mockResolvedValue({
+    current.mockReturnValue({
       channels: {
         "sms-gateway": webhookSecret
           ? {
@@ -166,11 +170,11 @@ describe("plugin HTTP webhook", () => {
         debug: vi.fn(),
       },
       runtime: {
-        config: { loadConfig },
+        config: configApi ?? { current },
         channel,
       },
       registerChannel: vi.fn(),
-      registerHttpRoute: vi.fn((p: { path: string; handler: Function }) => {
+      registerHttpRoute: vi.fn((p: { path: string; handler: Function; auth?: string; match?: string }) => {
         routes.push(p);
       }),
     };
@@ -179,6 +183,111 @@ describe("plugin HTTP webhook", () => {
     expect(routes.length).toBeGreaterThanOrEqual(1);
     return routes[0]!.handler;
   }
+
+  it("registers both webhook paths with plugin auth and exact match", async () => {
+    await setupRegister();
+    expect(routes.map((r) => ({ path: r.path, auth: r.auth, match: r.match }))).toEqual([
+      { path: "/sms-gateway/webhook", auth: "plugin", match: "exact" },
+      { path: "/webhook/sms", auth: "plugin", match: "exact" },
+    ]);
+    expect(routes[0]!.handler).toBe(routes[1]!.handler);
+  });
+
+  it("returns 405 for GET even without a configured secret, and logs the hit", async () => {
+    const handler = await setupRegister(null);
+    const res = createRes();
+    await handler(createReq({ method: "GET", headers: {} }), res);
+    expect(res.writeHead).toHaveBeenCalledWith(405, expect.any(Object));
+    expect((lastApi.logger as any).info).toHaveBeenCalledWith(
+      expect.stringContaining("webhook hit: GET /sms-gateway/webhook"),
+    );
+  });
+
+  it("fails closed with 401 when no webhook secret is configured", async () => {
+    const handler = await setupRegister(null);
+    const res = createRes();
+    await handler(
+      createReq({
+        method: "POST",
+        headers: {},
+        body: JSON.stringify({ sender: "+15551234567", message: "hi" }),
+      }),
+      res,
+    );
+    expect(res.writeHead).toHaveBeenCalledWith(401, expect.any(Object));
+    expect(res.json).toEqual({ error: "unauthorized" });
+    expect(lastApi.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining("webhookSecret is not configured"),
+    );
+    expect(lastApi.runtime.channel.reply.dispatchReplyFromConfig).not.toHaveBeenCalled();
+  });
+
+  it("returns 401 when the secret is missing from the request", async () => {
+    const handler = await setupRegister();
+    const res = createRes();
+    await handler(
+      createReq({
+        method: "POST",
+        headers: {},
+        body: JSON.stringify({ sender: "+15551234567", message: "hi" }),
+      }),
+      res,
+    );
+    expect(res.writeHead).toHaveBeenCalledWith(401, expect.any(Object));
+  });
+
+  it("accepts the secret as a ?token= query parameter and redacts it in logs", async () => {
+    const handler = await setupRegister();
+    const res = createRes();
+    await handler(
+      createReq({
+        method: "POST",
+        url: `/sms-gateway/webhook?token=${SECRET}`,
+        headers: {},
+        body: JSON.stringify({ sender: "+15551234567", message: "hi" }),
+      }),
+      res,
+    );
+    expect(res.writeHead).toHaveBeenCalledWith(200, expect.any(Object));
+    const logged = JSON.stringify((lastApi.logger as any).info.mock.calls);
+    expect(logged).toContain("token=REDACTED");
+    expect(logged).not.toContain(SECRET);
+  });
+
+  it("rejects a wrong ?token= value", async () => {
+    const handler = await setupRegister();
+    const res = createRes();
+    await handler(
+      createReq({
+        method: "POST",
+        url: "/sms-gateway/webhook?token=nope",
+        headers: {},
+        body: JSON.stringify({ sender: "+15551234567", message: "hi" }),
+      }),
+      res,
+    );
+    expect(res.writeHead).toHaveBeenCalledWith(401, expect.any(Object));
+  });
+
+  it("falls back to legacy loadConfig and formatInboundEnvelope on older SDKs", async () => {
+    const loadConfig = vi.fn().mockResolvedValue({
+      channels: { "sms-gateway": { webhookSecret: SECRET, cloud: { baseUrl: "https://x", username: "u", password: "p" } } },
+    });
+    const handler = await setupRegister(SECRET, undefined, { loadConfig });
+    const reply = lastApi.runtime.channel.reply as any;
+    reply.formatInboundEnvelope = reply.formatAgentEnvelope;
+    delete reply.formatAgentEnvelope;
+    const res = createRes();
+    await handler(
+      createReq({ method: "POST", body: JSON.stringify({ sender: "+15551234567", message: "legacy" }) }),
+      res,
+    );
+    expect(res.writeHead).toHaveBeenCalledWith(200, expect.any(Object));
+    await new Promise<void>((r) => setImmediate(r));
+    expect(loadConfig).toHaveBeenCalled();
+    expect(reply.formatInboundEnvelope).toHaveBeenCalled();
+    expect(reply.dispatchReplyFromConfig).toHaveBeenCalled();
+  });
 
   it("rejects non-POST with 405", async () => {
     const handler = await setupRegister();
@@ -277,7 +386,7 @@ describe("plugin HTTP webhook", () => {
   });
 
   it("logs when async dispatchSmsInbound rejects", async () => {
-    const handler = await setupRegister(undefined, {
+    const handler = await setupRegister(SECRET, {
       dispatchReject: new Error("boom"),
     });
     const res = createRes();
@@ -298,7 +407,7 @@ describe("plugin HTTP webhook", () => {
   });
 
   it("invokes onRecordError when session meta update fails", async () => {
-    const handler = await setupRegister(undefined, {
+    const handler = await setupRegister(SECRET, {
       sessionRecordError: new Error("meta fail"),
     });
     const res = createRes();

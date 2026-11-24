@@ -41,7 +41,7 @@ Turns any Android phone into a full SMS interface for your OpenClaw agent — in
 - **Full two-way conversations** — each phone number gets its own persistent session
 - **Cloud and local modes** — use the cloud API (`api.sms-gate.app`) for remote access, or hit the phone directly on your LAN
 - **Allowlist security** — restrict which phone numbers can interact with your agent
-- **Webhook secret** — optional shared secret to authenticate inbound webhooks
+- **Webhook secret** — required shared secret to authenticate inbound webhooks (the routes use plugin auth, so without a secret every webhook is rejected with 401)
 - **SMS chunking** — long agent replies are automatically split at 1600 characters
 - **E.164 normalization** — phone numbers are normalized for consistent session routing
 - **Graceful webhook handling** — immediate 200 response to prevent gateway retries, async processing
@@ -87,7 +87,7 @@ Add the `sms-gateway` section under `channels`:
         "username": "YOUR_LOCAL_USERNAME",
         "password": "YOUR_LOCAL_PASSWORD"
       },
-      "webhookSecret": "optional-shared-secret"
+      "webhookSecret": "${SMS_GATEWAY_WEBHOOK_SECRET}"
     }
   }
 }
@@ -95,12 +95,12 @@ Add the `sms-gateway` section under `channels`:
 
 ### 3. Register the webhook with Android SMS Gateway
 
-The webhook tells the SMS Gateway app where to send inbound SMS notifications. Register it via the cloud API:
+The webhook tells the SMS Gateway app where to send inbound SMS notifications. The app cannot add custom headers, so put the `webhookSecret` in the URL as `?token=` (the plugin redacts it from its logs). Register it via the cloud API:
 
 ```bash
 curl -X POST -u 'USERNAME:PASSWORD' \
   -H 'Content-Type: application/json' \
-  -d '{"url":"https://your-domain.com/sms-gateway/webhook","event":"sms:received"}' \
+  -d '{"url":"https://your-domain.com/sms-gateway/webhook?token=YOUR_WEBHOOK_SECRET","event":"sms:received"}' \
   https://api.sms-gate.app/3rdparty/v1/webhooks
 ```
 
@@ -109,7 +109,7 @@ Or if using the local API:
 ```bash
 curl -X POST -u 'USERNAME:PASSWORD' \
   -H 'Content-Type: application/json' \
-  -d '{"url":"https://your-domain.com/sms-gateway/webhook","event":"sms:received"}' \
+  -d '{"url":"https://your-domain.com/sms-gateway/webhook?token=YOUR_WEBHOOK_SECRET","event":"sms:received"}' \
   http://PHONE_LAN_IP:8080/webhooks
 ```
 
@@ -135,7 +135,7 @@ Send a text to your Android phone's number — the agent should reply.
 | `local.baseUrl` | `string` | — | Local API base URL (e.g., `http://PHONE_LAN_IP:8080`) |
 | `local.username` | `string` | — | Local API username |
 | `local.password` | `string` | — | Local API password |
-| `webhookSecret` | `string` | — | Optional secret; if set, inbound webhooks must include `X-Webhook-Secret` header |
+| `webhookSecret` | `string` | — | Required secret. Inbound webhooks must send it as `?token=`, an `X-Webhook-Secret` header, or `Authorization: Bearer`; without it configured, every POST gets 401 |
 
 ## Android SMS Gateway API
 
@@ -187,7 +187,7 @@ The plugin handles multiple payload shapes — it looks for the phone number in 
 # Register a webhook
 curl -X POST -u 'USER:PASS' \
   -H 'Content-Type: application/json' \
-  -d '{"url":"https://your-host/sms-gateway/webhook","event":"sms:received"}' \
+  -d '{"url":"https://your-host/sms-gateway/webhook?token=YOUR_WEBHOOK_SECRET","event":"sms:received"}' \
   https://api.sms-gate.app/3rdparty/v1/webhooks
 
 # List registered webhooks
@@ -329,7 +329,7 @@ curl -s -X PUT \
 
 ### Webhooks not arriving
 
-1. **Check if the gateway is reachable** — `curl https://your-domain.com/sms-gateway/webhook` should not return a 502 or connection error. A `405 Method Not Allowed` is actually good — it means the route is registered but you need to POST.
+1. **Check if the gateway is reachable** — `curl https://your-domain.com/sms-gateway/webhook` should not return a 502 or connection error. A `405 Method Not Allowed` JSON reply is actually good — it means the route is registered but you need to POST. If you get the Control UI HTML instead, the route was not registered (look for `http route registration` warnings in the gateway log). A `401` on POST means `webhookSecret` is missing from the config or from the webhook URL.
 
 2. **Check OpenClaw logs** — `openclaw logs | grep sms-gateway` should show webhook registration on startup and hits when webhooks arrive.
 
