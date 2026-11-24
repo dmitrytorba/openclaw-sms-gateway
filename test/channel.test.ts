@@ -8,10 +8,11 @@ vi.mock("../src/gateway-api.js", () => ({
 
 vi.mock("../src/runtime.js", () => ({
   getRuntime: vi.fn(),
+  recordSmsActivity: vi.fn(),
 }));
 
 import { sendSms } from "../src/gateway-api.js";
-import { getRuntime } from "../src/runtime.js";
+import { getRuntime, recordSmsActivity } from "../src/runtime.js";
 
 const sendSmsMock = sendSms as ReturnType<typeof vi.fn>;
 const getRuntimeMock = getRuntime as ReturnType<typeof vi.fn>;
@@ -283,6 +284,7 @@ describe("smsGatewayPlugin status", () => {
     expect(summary).toEqual({
       configured: false,
       running: false,
+      lifecycle: null,
       lastStartAt: null,
       lastStopAt: null,
       lastError: null,
@@ -320,5 +322,61 @@ describe("smsGatewayPlugin gateway.startAccount", () => {
     } as any);
     ctrl.abort();
     await p;
+  });
+});
+
+describe("smsGatewayPlugin lifecycle status (CLW-7)", () => {
+  it("publishes ready on start and stopped on abort via ctx.setStatus", async () => {
+    const ctrl = new AbortController();
+    const setStatus = vi.fn();
+    const p = smsGatewayPlugin.gateway!.startAccount!({
+      account: { accountId: "default" },
+      abortSignal: ctrl.signal,
+      setStatus,
+      log: { info: vi.fn() },
+    } as any);
+    expect(setStatus).toHaveBeenCalledTimes(1);
+    expect(setStatus).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        accountId: "default",
+        running: true,
+        lifecycle: "ready",
+        lastStartAt: expect.any(Number),
+      }),
+    );
+    ctrl.abort();
+    await p;
+    expect(setStatus).toHaveBeenCalledTimes(2);
+    expect(setStatus).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        accountId: "default",
+        running: false,
+        lifecycle: "stopped",
+        lastStopAt: expect.any(Number),
+      }),
+    );
+  });
+
+  it("passes lifecycle through buildAccountSnapshot and buildChannelSummary", () => {
+    const snap = smsGatewayPlugin.status!.buildAccountSnapshot!({
+      account: { accountId: "default", name: "SMS", enabled: true, configured: true },
+      cfg: emptyCfg,
+      runtime: { running: true, lifecycle: "ready" },
+    } as any) as any;
+    expect(snap.lifecycle).toBe("ready");
+    const summary = smsGatewayPlugin.status!.buildChannelSummary!({
+      snapshot: snap,
+    } as any) as any;
+    expect(summary.lifecycle).toBe("ready");
+  });
+
+  it("records outbound activity after a successful sendText", async () => {
+    (sendSms as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ id: "m1", state: "Pending" });
+    await smsGatewayPlugin.outbound!.sendText!({
+      cfg: emptyCfg,
+      to: "+15551234567",
+      text: "hi",
+    } as any);
+    expect(recordSmsActivity).toHaveBeenCalledWith("outbound");
   });
 });

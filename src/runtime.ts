@@ -1,4 +1,4 @@
-import type { PluginRuntime } from "openclaw/plugin-sdk";
+import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 
 let runtime: PluginRuntime | null = null;
 
@@ -16,4 +16,23 @@ export function getRuntime(): PluginRuntime {
     throw new Error("sms-gateway runtime not initialized");
   }
   return runtime;
+}
+
+/**
+ * Record inbound/outbound activity so `channels status` shows
+ * lastInboundAt/lastOutboundAt. Best effort: never throws.
+ */
+export function recordSmsActivity(
+  direction: "inbound" | "outbound",
+  accountId = "default",
+) {
+  try {
+    (runtime as any)?.channel?.activity?.record?.({
+      channel: "sms-gateway",
+      accountId,
+      direction,
+    });
+  } catch {
+    // status bookkeeping must never break message flow
+  }
 }

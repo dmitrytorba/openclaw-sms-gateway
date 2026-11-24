@@ -1,8 +1,8 @@
-import type { OpenClawPluginApi } from "openclaw/plugin-sdk";
-import { emptyPluginConfigSchema } from "openclaw/plugin-sdk";
-import { normalizeE164 } from "openclaw/plugin-sdk/text-runtime";
+import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import { emptyPluginConfigSchema } from "openclaw/plugin-sdk/plugin-entry";
+import { normalizeE164 } from "openclaw/plugin-sdk/text-utility-runtime";
 import { smsGatewayPlugin, resolveGatewayConfig } from "./src/channel.js";
-import { setSmsGatewayRuntime, getRuntime } from "./src/runtime.js";
+import { setSmsGatewayRuntime, getRuntime, recordSmsActivity } from "./src/runtime.js";
 import { sendSms } from "./src/gateway-api.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { parseWebhookPayload } from "./src/webhook-payload.js";
@@ -98,6 +98,7 @@ const plugin = {
           return;
         }
 
+        recordSmsActivity("inbound");
         log("info", `inbound SMS from ${sms.phoneNumber}: "${sms.message.slice(0, 100)}"`);
 
         jsonResponse(res, 200, {
@@ -224,6 +225,7 @@ async function dispatchSmsInbound(
         }
         try {
           const result = await sendSms(gatewayCfg, senderE164, text);
+          recordSmsActivity("outbound");
           log("info", `SMS sent OK — id=${result?.id} state=${result?.state}`);
         } catch (err) {
           log("error", `sendSms failed: ${err}\n${(err as Error)?.stack ?? ""}`);

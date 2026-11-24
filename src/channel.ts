@@ -1,10 +1,11 @@
-import type { ChannelPlugin } from "openclaw/plugin-sdk";
-import type { OpenClawConfig } from "openclaw/plugin-sdk";
 import {
   DEFAULT_ACCOUNT_ID,
   normalizeAccountId,
+  type ChannelPlugin,
+  type OpenClawConfig,
 } from "openclaw/plugin-sdk/core";
-import { getRuntime } from "./runtime.js";
+import { getRuntime, recordSmsActivity } from "./runtime.js";
+import { runWebhookAccount } from "./lifecycle.js";
 import { sendSms, type SmsGatewayConfig } from "./gateway-api.js";
 
 function normalizeE164Local(raw: string): string | null {
@@ -129,6 +130,7 @@ export const smsGatewayPlugin: ChannelPlugin<any> = {
     sendText: async ({ cfg, to, text }) => {
       const gatewayCfg = resolveGatewayConfig(cfg);
       const result = await sendSms(gatewayCfg, to, text);
+      recordSmsActivity("outbound");
       return {
         channel: "sms-gateway",
         messageId: result.id ?? "pending",
@@ -164,6 +166,7 @@ export const smsGatewayPlugin: ChannelPlugin<any> = {
     buildChannelSummary: ({ snapshot }) => ({
       configured: snapshot.configured ?? false,
       running: snapshot.running ?? false,
+      lifecycle: snapshot.lifecycle ?? null,
       lastStartAt: snapshot.lastStartAt ?? null,
       lastStopAt: snapshot.lastStopAt ?? null,
       lastError: snapshot.lastError ?? null,
@@ -174,6 +177,7 @@ export const smsGatewayPlugin: ChannelPlugin<any> = {
       enabled: account.enabled,
       configured: account.configured,
       running: runtime?.running ?? false,
+      ...(runtime?.lifecycle ? { lifecycle: runtime.lifecycle } : {}),
       lastStartAt: runtime?.lastStartAt ?? null,
       lastStopAt: runtime?.lastStopAt ?? null,
       lastError: runtime?.lastError ?? null,
@@ -182,24 +186,8 @@ export const smsGatewayPlugin: ChannelPlugin<any> = {
     }),
   },
   gateway: {
-    startAccount: async (ctx) => {
-      const account = ctx.account;
-      ctx.log?.info(
-        `[${account.accountId}] SMS Gateway channel started (webhook mode)`,
-      );
-
-      return new Promise<void>((resolve) => {
-        const onAbort = () => {
-          ctx.abortSignal?.removeEventListener("abort", onAbort);
-          ctx.log?.info(`[${account.accountId}] SMS Gateway channel stopped`);
-          resolve();
-        };
-        if (ctx.abortSignal?.aborted) {
-          resolve();
-          return;
-        }
-        ctx.abortSignal?.addEventListener("abort", onAbort);
-      });
-    },
+    // Webhook routes are registered in register(); publish ready/stopped
+    // through ctx.setStatus so the account does not sit in "starting".
+    startAccount: async (ctx: any) => runWebhookAccount(ctx),
   },
 };
