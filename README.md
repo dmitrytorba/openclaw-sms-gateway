@@ -1,5 +1,7 @@
 # openclaw-sms-gateway
 
+> **Status: off on r181 since 2026-11-29 (CLW-20).** Disabled until there is an SMS phone; do not file tickets for it. Re-enable steps are in [AGENTS.md](AGENTS.md).
+
 Two-way SMS channel plugin for [OpenClaw](https://openclaw.dev) using [Android SMS Gateway](https://github.com/capcom6/android-sms-gateway).
 
 Turns any Android phone into a full SMS interface for your OpenClaw agent — inbound messages create agent sessions, and agent replies are sent back as SMS.
