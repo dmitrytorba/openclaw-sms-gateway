@@ -204,6 +204,7 @@ sms-gateway/
 ├── index.ts                 # Entry point — registers channel, webhook routes, dispatch logic
 ├── openclaw.plugin.json     # Plugin manifest
 ├── package.json             # Package metadata
+├── scripts/test.sh          # Runs the test suite in a temp copy (see Running Tests)
 └── src/
     ├── channel.ts           # ChannelPlugin implementation (config, security, outbound, status)
     ├── gateway-api.ts       # HTTP client for Android SMS Gateway (send/fetch)
@@ -324,6 +325,30 @@ curl -s -X PUT \
   -d "$UPDATED" \
   "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/cfd_tunnel/$TUNNEL_ID/configurations"
 ```
+
+## Running Tests
+
+The Vitest suite lives in `test/`. Run it with:
+
+```bash
+npm run test:scratch      # or: ./scripts/test.sh [vitest args]
+```
+
+`scripts/test.sh` copies the repo (without `node_modules`) to a temp dir,
+installs the devDependencies there from the tracked `package-lock.json`, links
+`node_modules/openclaw` to the same OpenClaw install the live plugin loads
+(override with `OPENCLAW_DIR=...`), runs `vitest run` and deletes the temp dir
+(`KEEP_TEST_DIR=1` keeps it). Extra arguments go to Vitest, e.g.
+`./scripts/test.sh test/channel.test.ts` or `./scripts/test.sh --coverage`.
+
+> **Do not run `npm install` / `pnpm install` in a linked live checkout.** When
+> the plugin is installed with `openclaw plugins install --link`, its
+> `node_modules/openclaw` is a symlink to the running OpenClaw. An in-place
+> install replaces it with a registry copy of `openclaw`, which changes what the
+> live gateway loads on its next restart. `package-lock.json` is the tracked
+> lockfile; `pnpm-lock.yaml` is written by the link step and is git-ignored.
+
+In a standalone clone that is not a live plugin, `npm ci && npm test` works too.
 
 ## Troubleshooting
 

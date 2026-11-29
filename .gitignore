@@ -7,3 +7,7 @@ coverage/
 !openclaw.plugin.json
 .env
 .env.*
+
+# Written by `pnpm link`/`openclaw plugins install --link` for the live
+# install only (no devDependencies). package-lock.json is the tracked lockfile.
+pnpm-lock.yaml
