@@ -208,6 +208,7 @@ sms-gateway/
 └── src/
     ├── channel.ts           # ChannelPlugin implementation (config, security, outbound, status)
     ├── gateway-api.ts       # HTTP client for Android SMS Gateway (send/fetch)
+    ├── log-redact.ts        # maskPhone / maskPhonesIn for log lines
     └── runtime.ts           # PluginRuntime singleton holder
 ```
 
@@ -356,7 +357,7 @@ In a standalone clone that is not a live plugin, `npm ci && npm test` works too.
 
 1. **Check if the gateway is reachable** — `curl https://your-domain.com/sms-gateway/webhook` should not return a 502 or connection error. A `405 Method Not Allowed` JSON reply is actually good — it means the route is registered but you need to POST. If you get the Control UI HTML instead, the route was not registered (look for `http route registration` warnings in the gateway log). A `401` on POST means `webhookSecret` is missing from the config or from the webhook URL.
 
-2. **Check OpenClaw logs** — `openclaw logs | grep sms-gateway` should show webhook registration on startup and hits when webhooks arrive.
+2. **Check OpenClaw logs** — `openclaw logs | grep sms-gateway` should show webhook registration on startup and hits when webhooks arrive. Info, warn and error lines show phone numbers masked to the last 4 digits (`***4567`) and only the length of each message. The raw body, the formatted envelope and other full-text lines are logged at debug level, so they only appear when the gateway log level is `debug`.
 
 3. **Verify the tunnel** — if using Cloudflare Tunnel, make sure the remote config points to the correct port:
    ```bash

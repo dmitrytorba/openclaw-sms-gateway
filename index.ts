@@ -12,15 +12,24 @@ import {
   redactWebhookUrl,
   webhookSecretMatches,
 } from "./src/webhook-auth.js";
+import { maskPhone, maskPhonesIn } from "./src/log-redact.js";
 
-let pluginLogger: { info: Function; warn: Function; error: Function; debug: Function } | null = null;
+type LogLevel = "info" | "warn" | "error" | "debug";
+let pluginLogger: Partial<Record<LogLevel, (msg: string) => void>> | null = null;
 
-function log(level: "info" | "warn" | "error" | "debug", msg: string) {
-  const ts = new Date().toISOString();
-  const line = `[${ts}] [sms-gateway] ${msg}`;
+/**
+ * Write one log line. With a plugin logger (always, inside the gateway) the
+ * line goes there only, so debug follows the gateway log level and nothing is
+ * written twice. Console is only the fallback when there is no plugin logger.
+ * Info, warn and error lines must not hold full phone numbers or message text
+ * (mask with maskPhone); full text may appear in debug lines only.
+ */
+function log(level: LogLevel, msg: string) {
   if (pluginLogger) {
-    pluginLogger[level](line);
+    pluginLogger[level]?.(`[sms-gateway] ${msg}`);
+    return;
   }
+  const line = `[${new Date().toISOString()}] [sms-gateway] ${msg}`;
   console[level === "debug" ? "log" : level](line);
 }
 
@@ -118,7 +127,7 @@ const plugin = {
         }
 
         recordSmsActivity("inbound");
-        log("info", `inbound SMS from ${sms.phoneNumber}: "${sms.message.slice(0, 100)}"`);
+        log("info", `inbound SMS from ${maskPhone(sms.phoneNumber)} (${sms.message.length} chars)`);
 
         jsonResponse(res, 200, {
           ok: true,
@@ -155,7 +164,7 @@ async function dispatchSmsInbound(
     messageId?: string;
   },
 ) {
-  log("info", `dispatchSmsInbound start — from=${sms.phoneNumber} msg="${sms.message.slice(0, 80)}"`);
+  log("info", `dispatchSmsInbound start — from=${maskPhone(sms.phoneNumber)} (${sms.message.length} chars)`);
 
   const rt = getRuntime();
   const senderE164 = normalizeE164(sms.phoneNumber) ?? sms.phoneNumber;
@@ -168,7 +177,7 @@ async function dispatchSmsInbound(
     accountId,
     peer: { kind: "direct", id: senderE164 },
   });
-  log("info", `route resolved — agent=${route.agentId} session=${route.sessionKey} matched=${route.matchedBy}`);
+  log("info", `route resolved — agent=${route.agentId} session=${maskPhonesIn(route.sessionKey)} matched=${route.matchedBy}`);
 
   const now = Date.now();
   const fromLabel = senderE164;
@@ -226,7 +235,7 @@ async function dispatchSmsInbound(
       accountId,
     },
     onRecordError: (err: any) => {
-      log("warn", `session meta update failed: ${err}`);
+      log("warn", `session meta update failed: ${maskPhonesIn(err)}`);
     },
   });
   log("info", "session recorded, creating dispatcher");
@@ -240,7 +249,7 @@ async function dispatchSmsInbound(
           typeof payload === "string"
             ? payload
             : payload?.text ?? payload?.body ?? String(payload);
-        log("info", `delivering reply SMS to ${senderE164}: "${text?.slice(0, 120)}"`);
+        log("info", `delivering reply SMS to ${maskPhone(senderE164)} (${text?.length ?? 0} chars)`);
         if (!text?.trim()) {
           log("warn", "skipping empty reply payload");
           return;
@@ -250,7 +259,7 @@ async function dispatchSmsInbound(
           recordSmsActivity("outbound");
           log("info", `SMS sent OK — id=${result?.id} state=${result?.state}`);
         } catch (err) {
-          log("error", `sendSms failed: ${err}\n${(err as Error)?.stack ?? ""}`);
+          log("error", `sendSms failed: ${maskPhonesIn(err)}\n${maskPhonesIn((err as Error)?.stack ?? "")}`);
           throw err;
         }
       },

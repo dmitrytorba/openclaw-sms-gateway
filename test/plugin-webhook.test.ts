@@ -133,6 +133,7 @@ describe("plugin HTTP webhook", () => {
 
   beforeEach(() => {
     vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "info").mockImplementation(() => {});
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
   });
@@ -403,6 +404,88 @@ describe("plugin HTTP webhook", () => {
     await new Promise<void>((r) => setImmediate(r));
     expect(lastApi.logger.error).toHaveBeenCalledWith(
       expect.stringContaining("dispatch failed"),
+    );
+  });
+
+  it("logs only to the plugin logger, never to console, when one exists", async () => {
+    const handler = await setupRegister();
+    const res = createRes();
+    await handler(
+      createReq({
+        method: "POST",
+        body: JSON.stringify({ sender: "+15551234567", message: "secret plans for dinner" }),
+      }),
+      res,
+    );
+    await new Promise<void>((r) => setImmediate(r));
+    expect(res.writeHead).toHaveBeenCalledWith(200, expect.any(Object));
+    expect(lastApi.runtime.channel.reply.dispatchReplyFromConfig).toHaveBeenCalled();
+    expect(console.log).not.toHaveBeenCalled();
+    expect(console.info).not.toHaveBeenCalled();
+    expect(console.warn).not.toHaveBeenCalled();
+    expect(console.error).not.toHaveBeenCalled();
+    // debug lines go to logger.debug, so they follow the gateway log level
+    expect((lastApi.logger as any).debug).toHaveBeenCalledWith(
+      expect.stringContaining("raw body"),
+    );
+  });
+
+  it("keeps message text and full numbers out of info, warn and error lines", async () => {
+    const handler = await setupRegister();
+    const res = createRes();
+    await handler(
+      createReq({
+        method: "POST",
+        body: JSON.stringify({ sender: "+15551234567", message: "secret plans for dinner" }),
+      }),
+      res,
+    );
+    await new Promise<void>((r) => setImmediate(r));
+    const logger = lastApi.logger as any;
+    const nonDebug = JSON.stringify([
+      logger.info.mock.calls,
+      logger.warn.mock.calls,
+      logger.error.mock.calls,
+    ]);
+    expect(nonDebug).not.toContain("secret plans");
+    expect(nonDebug).not.toContain("reply text"); // outbound reply text
+    expect(nonDebug).not.toContain("5551234567");
+    expect(nonDebug).toContain("inbound SMS from ***4567 (23 chars)");
+    expect(nonDebug).toContain("delivering reply SMS to ***4567 (10 chars)");
+    expect(nonDebug).toContain("dispatchSmsInbound start — from=***4567");
+  });
+
+  it("masks a phone number inside the session key", async () => {
+    const handler = await setupRegister();
+    lastApi.runtime.channel.routing.resolveAgentRoute.mockReturnValue({
+      agentId: "agent",
+      sessionKey: "agent:main:sms-gateway:direct:+15551234567",
+      accountId: "default",
+      mainSessionKey: "main-session",
+      matchedBy: "default",
+    });
+    const res = createRes();
+    await handler(
+      createReq({ method: "POST", body: JSON.stringify({ sender: "+15551234567", message: "hi" }) }),
+      res,
+    );
+    await new Promise<void>((r) => setImmediate(r));
+    const info = JSON.stringify((lastApi.logger as any).info.mock.calls);
+    expect(info).toContain("session=agent:main:sms-gateway:direct:***4567");
+    expect(info).not.toContain("5551234567");
+  });
+
+  it("falls back to console only when there is no plugin logger", async () => {
+    current.mockReturnValue({ channels: { "sms-gateway": { webhookSecret: SECRET } } });
+    routes = [];
+    await (plugin as any).register({
+      logger: undefined,
+      runtime: { config: { current }, channel: stubRuntimeChannel() },
+      registerChannel: vi.fn(),
+      registerHttpRoute: vi.fn((p: any) => routes.push(p)),
+    });
+    expect(console.info).toHaveBeenCalledWith(
+      expect.stringMatching(/^\[\d{4}-.*\] \[sms-gateway\] registered webhooks/),
     );
   });
 
